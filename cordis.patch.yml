@@ -1,0 +1,5 @@
+# 本地增强合集：顶栏自适应宽度 + 会话原样导出（支持在设置中分别开关）
+- insert:
+    - id: local-tweaks
+      name: '@local/dsh-local-tweaks'
+      config: {}

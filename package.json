@@ -1,0 +1,56 @@
+{
+  "name": "@local/dsh-local-tweaks",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "description": "Combined local DSH enhancements (adaptive session header, dual-mode WYSIWYG HTML export, new-session warning banner, and task status SFX) with per-feature toggles.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CR4Player/dsh-local-tweaks.git"
+  },
+  "homepage": "https://github.com/CR4Player/dsh-local-tweaks#readme",
+  "scripts": {
+    "test": "node --test test/plugin.test.js",
+    "patch:perf": "node scripts/patch-third-party-perf.mjs"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "assets",
+    "lib",
+    "scripts",
+    "cordis.patch.yml",
+    "locale",
+    "docs",
+    "icon.svg",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.1"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-context-menu",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-session"
+      ]
+    }
+  }
+}

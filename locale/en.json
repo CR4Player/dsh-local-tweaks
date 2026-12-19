@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Local Tweaks",
+    "description": "Combines Adaptive Session Header, Dual-Mode WYSIWYG HTML Export, New Session Warning Banner, and Task Status SFX with independent toggles.",
+    "detail": "docs/DETAIL.md"
+  }
+}
