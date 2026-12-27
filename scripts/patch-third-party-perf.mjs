@@ -4,16 +4,20 @@
  * - @michengai/dsh-archive-manager (rAF-coalesce & passive global scroll/resize listeners;
  *   >= 1.10.3 already refactored MutationObserver upstream)
  * - dsh-prompt (relax 300-350ms setInterval loops to 2500ms skipping hidden tabs)
- * - dsh-purge (150ms coalesce MutationObserver, drop style attr filter, relax 400ms/1000ms timers)
+ *
+ * Note: dsh-purge >= 1.1.86 refactored upstream (moved to lib/client.js, removed
+ * unthrottled body childList MutationObservers, 400ms timer, and backdrop-filter blur)
+ * and has been retired from this patcher.
  *
  * Usage:
  *   node scripts/patch-third-party-perf.mjs [--check] [--restore] [--profile-dir <dir>]
  */
 
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 function parseArgs(argv) {
   let checkOnly = false
@@ -34,10 +38,12 @@ function parseArgs(argv) {
   return { checkOnly, restore, profileDir }
 }
 
-const PATCH_SPECS = [
+export const PATCH_SPECS = [
   {
     plugin: '@michengai/dsh-archive-manager',
     relPath: join('node_modules', '@michengai', 'dsh-archive-manager', 'lib', 'client.js'),
+    summaryZh: '3 处全局 scroll/resize 监听改为 passive + rAF 合帧',
+    summaryEn: 'Coalesce 3 global scroll/resize listeners with passive + rAF',
     patches: [
       {
         id: 'am-reposition',
@@ -74,6 +80,8 @@ const PATCH_SPECS = [
   {
     plugin: 'dsh-prompt',
     relPath: join('node_modules', 'dsh-prompt', 'lib', 'client.js'),
+    summaryZh: '2 处 300–350ms 定时器放宽至 2500ms 且切后台跳过',
+    summaryEn: 'Relax 2 300–350ms intervals to 2500ms skipping hidden tabs',
     patches: [
       {
         id: 'dp-sync',
@@ -103,82 +111,6 @@ const PATCH_SPECS = [
       },
     ],
   },
-  {
-    plugin: 'dsh-purge',
-    relPath: join('node_modules', 'dsh-purge', 'client.js'),
-    patches: [
-      {
-        id: 'purge-mo',
-        marker: '/*dsh-perf-patch:purge-mo*/',
-        expectedCount: 2,
-        apply(content) {
-          const regex =
-            /([ \t]*)const obs = typeof MutationObserver !== "undefined"\r?\n\1\t\? new MutationObserver\(\(\) => ensure\(\)\)\r?\n\1\t: null;\r?\n\1if \(obs\) obs\.observe\(document\.body, \{ childList: true, subtree: true \}\);\r?\n\1const iv = setInterval\(ensure, 1000\);\r?\n\1return \(\) => \{\r?\n\1\tdead = true;\r?\n\1\tif \(obs\) obs\.disconnect\(\);\r?\n\1\tclearInterval\(iv\);\r?\n\1\};/g
-          let count = 0
-          const updated = content.replace(regex, (full, indent) => {
-            count++
-            const eol = full.includes('\r\n') ? '\r\n' : '\n'
-            return [
-              `${indent}/*dsh-perf-patch:purge-mo*/`,
-              `${indent}let _moT = 0;`,
-              `${indent}const _sched = () => {`,
-              `${indent}\tif (dead || document.hidden || _moT) return;`,
-              `${indent}\t_moT = setTimeout(() => { _moT = 0; if (!dead && !document.hidden) ensure(); }, 150);`,
-              `${indent}};`,
-              `${indent}const obs = typeof MutationObserver !== "undefined"`,
-              `${indent}\t? new MutationObserver(_sched)`,
-              `${indent}\t: null;`,
-              `${indent}if (obs) obs.observe(document.body, { childList: true, subtree: true });`,
-              `${indent}const iv = setInterval(() => { if (!document.hidden) ensure(); }, 3000);`,
-              `${indent}return () => {`,
-              `${indent}\tdead = true;`,
-              `${indent}\tif (_moT) { clearTimeout(_moT); _moT = 0; }`,
-              `${indent}\tif (obs) obs.disconnect();`,
-              `${indent}\tclearInterval(iv);`,
-              `${indent}};`,
-            ].join(eol)
-          })
-          return { count, updated }
-        },
-      },
-      {
-        id: 'purge-theme',
-        marker: '/*dsh-perf-patch:purge-theme*/',
-        expectedCount: 1,
-        apply(content) {
-          const regex =
-            /([ \t]*)const obs = new MutationObserver\(sync\);\r?\n\1if \(document\.body\) obs\.observe\(document\.body, \{ attributes: true, attributeFilter: \["data-ds-dark-theme", "class", "style"\] \}\);\r?\n\1obs\.observe\(document\.documentElement, \{ attributes: true, attributeFilter: \["data-ds-dark-theme", "class", "style"\] \}\);/g
-          let count = 0
-          const updated = content.replace(regex, (full, indent) => {
-            count++
-            const eol = full.includes('\r\n') ? '\r\n' : '\n'
-            return [
-              `${indent}/*dsh-perf-patch:purge-theme*/`,
-              `${indent}let _tr = 0;`,
-              `${indent}const _sync = () => { if (_tr) return; _tr = requestAnimationFrame(() => { _tr = 0; sync(); }); };`,
-              `${indent}const obs = new MutationObserver(_sync);`,
-              `${indent}if (document.body) obs.observe(document.body, { attributes: true, attributeFilter: ["data-ds-dark-theme", "class"] });`,
-              `${indent}obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-ds-dark-theme", "class"] });`,
-            ].join(eol)
-          })
-          return { count, updated }
-        },
-      },
-      {
-        id: 'purge-tick',
-        marker: '/*dsh-perf-patch:purge-tick*/',
-        expectedCount: 1,
-        apply(content) {
-          return replaceExact(
-            content,
-            'const iv = window.setInterval(tick, 400);',
-            'const iv = window.setInterval(() => { if (!document.hidden) tick(); }, 1500);/*dsh-perf-patch:purge-tick*/',
-            1,
-          )
-        },
-      },
-    ],
-  },
 ]
 
 function replaceExact(content, target, replacement) {
@@ -196,78 +128,173 @@ function syntaxCheck(filePath) {
   }
 }
 
-const { checkOnly, restore, profileDir } = parseArgs(process.argv.slice(2))
-let hasError = false
+export const RETIRED_PLUGINS = [
+  {
+    plugin: 'dsh-purge',
+    since: '>= 1.1.86',
+    reasonZh: '上游已重构并移除无节流全树监听与毛玻璃，不再需要补丁',
+    reasonEn: 'Refactored upstream; unthrottled observers and blur removed',
+  },
+]
 
-for (const spec of PATCH_SPECS) {
-  const filePath = join(profileDir, spec.relPath)
-  const bakPath = `${filePath}.dsh-perf-orig.bak`
-
-  if (!existsSync(filePath)) {
-    console.log(`[SKIP] ${spec.plugin}: missing ${filePath}`)
-    continue
-  }
-
-  if (restore) {
-    if (!existsSync(bakPath)) {
-      console.log(`[SKIP] ${spec.plugin}: no backup at ${bakPath}`)
-      continue
-    }
-    copyFileSync(bakPath, filePath)
-    console.log(`[RESTORED] ${spec.plugin} <- ${bakPath}`)
-    continue
-  }
-
-  let content = readFileSync(filePath, 'utf8')
-  const hadAnyMarker = content.includes('/*dsh-perf-patch:')
-  const fileResults = []
-  let fileChanged = false
-
-  for (const patch of spec.patches) {
-    const markerCount = content.split(patch.marker).length - 1
-    if (markerCount >= patch.expectedCount) {
-      fileResults.push(`${patch.id}:already-patched(${markerCount})`)
-      continue
-    }
-    if (checkOnly) {
-      fileResults.push(`${patch.id}:pending`)
-      continue
-    }
-
-    const { count, updated } = patch.apply(content)
-    if (count !== patch.expectedCount) {
-      console.error(
-        `[ERROR] ${spec.plugin} (${patch.id}): expected ${patch.expectedCount} match(es), got ${count}`,
-      )
-      hasError = true
-      fileResults.push(`${patch.id}:mismatch(${count}/${patch.expectedCount})`)
-      continue
-    }
-    content = updated
-    fileChanged = true
-    fileResults.push(`${patch.id}:patched(${count})`)
-  }
-
-  if (!checkOnly && fileChanged) {
-    const hadBak = existsSync(bakPath)
-    if (!hadBak || !hadAnyMarker) copyFileSync(filePath, bakPath)
-    writeFileSync(filePath, content, 'utf8')
-
-    const check = syntaxCheck(filePath)
-    if (!check.ok) {
-      console.error(`[ERROR] ${spec.plugin}: syntax check failed after patch: ${check.stderr}`)
-      if (existsSync(bakPath)) {
-        copyFileSync(bakPath, filePath)
-        console.error(`[ROLLBACK] Restored ${filePath} from ${bakPath}`)
-      }
-      hasError = true
-      continue
-    }
-    console.log(`[APPLIED] ${spec.plugin}: ${fileResults.join(', ')} | node --check: OK`)
-  } else {
-    const label = checkOnly ? '[CHECK]' : '[OK]'
-    console.log(`${label} ${spec.plugin}: ${fileResults.join(', ')}`)
+function readInstalledVersion(profileDir, pluginName) {
+  const pkgJsonPath = join(profileDir, 'node_modules', ...pluginName.split('/'), 'package.json')
+  if (!existsSync(pkgJsonPath)) return null
+  try {
+    const parsed = JSON.parse(readFileSync(pkgJsonPath, 'utf8'))
+    return typeof parsed?.version === 'string' && parsed.version !== '' ? parsed.version : null
+  } catch {
+    return null
   }
 }
 
-process.exit(hasError ? 1 : 0)
+export function inspectPerfPatchStatus({
+  profileDir = join(homedir(), '.dsh', 'profiles', 'desktop'),
+  scriptPath = fileURLToPath(import.meta.url),
+} = {}) {
+  const plugins = PATCH_SPECS.map((spec) => {
+    const version = readInstalledVersion(profileDir, spec.plugin)
+    const filePath = join(profileDir, spec.relPath)
+    const bakPath = `${filePath}.dsh-perf-orig.bak`
+    if (!existsSync(filePath)) {
+      return {
+        plugin: spec.plugin,
+        version,
+        status: 'missing',
+        hasBackup: existsSync(bakPath),
+        summaryZh: spec.summaryZh,
+        summaryEn: spec.summaryEn,
+        patches: spec.patches.map((patch) => ({
+          id: patch.id,
+          patched: false,
+          foundCount: 0,
+          expectedCount: patch.expectedCount,
+        })),
+      }
+    }
+
+    const content = readFileSync(filePath, 'utf8')
+    const patches = spec.patches.map((patch) => {
+      const foundCount = content.split(patch.marker).length - 1
+      return {
+        id: patch.id,
+        patched: foundCount >= patch.expectedCount,
+        foundCount,
+        expectedCount: patch.expectedCount,
+      }
+    })
+    const patchedCount = patches.filter((item) => item.patched).length
+    const status =
+      patchedCount === patches.length ? 'patched' : patchedCount === 0 ? 'pending' : 'partial'
+
+    return {
+      plugin: spec.plugin,
+      version,
+      status,
+      hasBackup: existsSync(bakPath),
+      summaryZh: spec.summaryZh,
+      summaryEn: spec.summaryEn,
+      patches,
+    }
+  })
+
+  return {
+    scriptPath,
+    profileDir,
+    command: `node "${scriptPath}"`,
+    checkCommand: `node "${scriptPath}" --check`,
+    restoreCommand: `node "${scriptPath}" --restore`,
+    checkedAt: new Date().toISOString(),
+    plugins,
+    retired: RETIRED_PLUGINS,
+  }
+}
+
+function runCli(argv = process.argv.slice(2)) {
+  const { checkOnly, restore, profileDir } = parseArgs(argv)
+  let hasError = false
+
+  for (const spec of PATCH_SPECS) {
+    const filePath = join(profileDir, spec.relPath)
+    const bakPath = `${filePath}.dsh-perf-orig.bak`
+
+    if (!existsSync(filePath)) {
+      console.log(`[SKIP] ${spec.plugin}: missing ${filePath}`)
+      continue
+    }
+
+    if (restore) {
+      if (!existsSync(bakPath)) {
+        console.log(`[SKIP] ${spec.plugin}: no backup at ${bakPath}`)
+        continue
+      }
+      copyFileSync(bakPath, filePath)
+      console.log(`[RESTORED] ${spec.plugin} <- ${bakPath}`)
+      continue
+    }
+
+    let content = readFileSync(filePath, 'utf8')
+    const hadAnyMarker = content.includes('/*dsh-perf-patch:')
+    const fileResults = []
+    let fileChanged = false
+
+    for (const patch of spec.patches) {
+      const markerCount = content.split(patch.marker).length - 1
+      if (markerCount >= patch.expectedCount) {
+        fileResults.push(`${patch.id}:already-patched(${markerCount})`)
+        continue
+      }
+      if (checkOnly) {
+        fileResults.push(`${patch.id}:pending`)
+        continue
+      }
+
+      const { count, updated } = patch.apply(content)
+      if (count !== patch.expectedCount) {
+        console.error(
+          `[ERROR] ${spec.plugin} (${patch.id}): expected ${patch.expectedCount} match(es), got ${count}`,
+        )
+        hasError = true
+        fileResults.push(`${patch.id}:mismatch(${count}/${patch.expectedCount})`)
+        continue
+      }
+      content = updated
+      fileChanged = true
+      fileResults.push(`${patch.id}:patched(${count})`)
+    }
+
+    if (!checkOnly && fileChanged) {
+      const hadBak = existsSync(bakPath)
+      if (!hadBak || !hadAnyMarker) copyFileSync(filePath, bakPath)
+      writeFileSync(filePath, content, 'utf8')
+
+      const check = syntaxCheck(filePath)
+      if (!check.ok) {
+        console.error(`[ERROR] ${spec.plugin}: syntax check failed after patch: ${check.stderr}`)
+        if (existsSync(bakPath)) {
+          copyFileSync(bakPath, filePath)
+          console.error(`[ROLLBACK] Restored ${filePath} from ${bakPath}`)
+        }
+        hasError = true
+        continue
+      }
+      console.log(`[APPLIED] ${spec.plugin}: ${fileResults.join(', ')} | node --check: OK`)
+    } else {
+      const label = checkOnly ? '[CHECK]' : '[OK]'
+      console.log(`${label} ${spec.plugin}: ${fileResults.join(', ')}`)
+    }
+  }
+
+  process.exit(hasError ? 1 : 0)
+}
+
+function isDirectRun() {
+  if (!process.argv[1]) return false
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(resolve(process.argv[1]))
+  } catch {
+    return resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1])
+  }
+}
+
+if (isDirectRun()) runCli()

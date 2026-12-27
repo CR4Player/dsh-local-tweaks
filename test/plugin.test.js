@@ -189,6 +189,58 @@ test('host sfx route resolves custom dataUrl, fallback m4a, 204, and 400', async
   }
 })
 
+test('host perf-patches route reports missing, pending, and patched statuses read-only', async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), 'dsh-local-tweaks-perf-'))
+  const profileDir = join(tempDir, 'profile')
+  mkdirSync(profileDir, { recursive: true })
+
+  try {
+    const host = createMockHostContext()
+    applyHost(host.ctx, {
+      settingsPath: join(tempDir, 'settings.json'),
+      profileDir,
+      perfPatchScriptPath: join(PLUGIN_DIR, 'scripts', 'patch-third-party-perf.mjs'),
+      tarkovPrefsPath: null,
+      tarkovSfxDir: null,
+    })
+
+    const perfRoute = host.routes.get('/api/local-tweaks.perf-patches')
+    assert.ok(perfRoute)
+
+    const missingRes = await perfRoute.fetch(new Request('http://localhost/api/local-tweaks.perf-patches'))
+    assert.equal(missingRes.status, 200)
+    const missingData = await missingRes.json()
+    assert.equal(missingData.plugins.length, 2)
+    assert.ok(missingData.plugins.every((p) => p.status === 'missing'))
+    assert.ok(missingData.retired.some((r) => r.plugin === 'dsh-purge'))
+    assert.ok(missingData.command.includes('patch-third-party-perf.mjs'))
+
+    const promptDir = join(profileDir, 'node_modules', 'dsh-prompt')
+    mkdirSync(join(promptDir, 'lib'), { recursive: true })
+    writeFileSync(join(promptDir, 'package.json'), JSON.stringify({ name: 'dsh-prompt', version: '0.4.41' }), 'utf8')
+    writeFileSync(join(promptDir, 'lib', 'client.js'), 'const timer = setInterval(sync, 350);', 'utf8')
+
+    const pendingData = await (await perfRoute.fetch(new Request('http://localhost/api/local-tweaks.perf-patches'))).json()
+    const pendingPrompt = pendingData.plugins.find((p) => p.plugin === 'dsh-prompt')
+    assert.equal(pendingPrompt.version, '0.4.41')
+    assert.equal(pendingPrompt.status, 'pending')
+
+    writeFileSync(
+      join(promptDir, 'lib', 'client.js'),
+      '/*dsh-perf-patch:dp-sync*/\n/*dsh-perf-patch:dp-push*/\n',
+      'utf8',
+    )
+    const patchedData = await (await perfRoute.fetch(new Request('http://localhost/api/local-tweaks.perf-patches'))).json()
+    const patchedPrompt = patchedData.plugins.find((p) => p.plugin === 'dsh-prompt')
+    assert.equal(patchedPrompt.status, 'patched')
+    assert.ok(patchedPrompt.patches.every((x) => x.patched))
+
+    host.dispose()
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
 test('host sfx route returns 204 for tool_error when no custom file exists', async () => {
   const tempDir = mkdtempSync(join(tmpdir(), 'dsh-local-tweaks-sfx-empty-'))
   try {
@@ -390,6 +442,17 @@ test('client toggles mount and dispose adaptive header and session export indepe
   }
 
   const tree1 = settingsComponent()
+  const findPerfCard = (node) => {
+    if (!node || typeof node !== 'object') return null
+    if (node.props?.['data-dsh-lt-perf-card'] === 'true') return node
+    const children = Array.isArray(node.children) ? node.children.flat() : []
+    for (const child of children) {
+      const found = findPerfCard(child)
+      if (found) return found
+    }
+    return null
+  }
+  assert.ok(findPerfCard(tree1), 'settings view should render the read-only perf patch status card')
   const adaptiveSwitch = findSwitch(tree1, '顶栏自适应宽度')
   assert.ok(adaptiveSwitch)
   adaptiveSwitch.props.onClick()

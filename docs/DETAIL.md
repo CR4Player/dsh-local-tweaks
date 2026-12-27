@@ -13,6 +13,9 @@
    - 通过原生 `conversation.hero.frame` 插槽在空会话页渲染塔科夫风格警告横幅（零 `MutationObserver` / 零定时器），支持调整透明度与两行文案。
 4. **任务状态提示音（`tarkovSfx`）**
    - 基于原生 `uiSession.sessionStatus` 与 `eventSource` 订阅（零轮询），支持任务完成、待审核、工具失败以及任务失败/手动终止音效，提供音量调节与试听。
+5. **第三方插件性能补丁与只读状态卡片**
+   - 插件内置离线幂等脚本 `scripts/patch-third-party-perf.mjs`，用于在关闭 DSH 后修补 `@michengai/dsh-archive-manager` 与 `dsh-prompt` 的滚动/定时器热点（`dsh-purge >= 1.1.86` 上游已重构并退休）。
+   - **设置 → 本地增强** 内置只读状态卡片，仅在打开设置页时按需检测各目标补丁是否生效（零常驻开销），并支持一键复制应用/检查命令。
 
 ## 开关配置
 

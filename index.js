@@ -4,6 +4,7 @@
  *    and exposes GET/POST /api/local-tweaks.settings.
  * 2. Serves GET/HEAD /api/session.faithful when `sessionExport` is enabled.
  * 3. Serves GET /api/local-tweaks.sfx for custom or fallback task status sound effects.
+ * 4. Serves read-only GET /api/local-tweaks.perf-patches for on-demand patch status inspection.
  */
 
 import { existsSync, readFileSync } from 'node:fs'
@@ -22,6 +23,7 @@ import {
   sessionInfo,
   splitMessage,
 } from './lib/render.js'
+import { inspectPerfPatchStatus } from './scripts/patch-third-party-perf.mjs'
 
 export const name = 'local-tweaks'
 export const inject = ['connection']
@@ -29,8 +31,11 @@ export const inject = ['connection']
 const SETTINGS_ROUTE = '/api/local-tweaks.settings'
 const EXPORT_ROUTE = '/api/session.faithful'
 const SFX_ROUTE = '/api/local-tweaks.sfx'
+const PERF_PATCHES_ROUTE = '/api/local-tweaks.perf-patches'
 const ALLOWED_SFX_TYPES = new Set(['done', 'approval', 'error', 'tool_error'])
-const BUNDLED_SFX_DIR = join(dirname(fileURLToPath(import.meta.url)), 'assets', 'sfx')
+const PLUGIN_ROOT = dirname(fileURLToPath(import.meta.url))
+const BUNDLED_SFX_DIR = join(PLUGIN_ROOT, 'assets', 'sfx')
+const PERF_PATCH_SCRIPT_PATH = join(PLUGIN_ROOT, 'scripts', 'patch-third-party-perf.mjs')
 
 export const DEFAULT_SETTINGS = Object.freeze({
   adaptiveHeader: true,
@@ -99,15 +104,22 @@ function resolveDshHome(ctx) {
   return join(homedir(), '.dsh')
 }
 
+function resolveProfileDir(ctx, config) {
+  if (typeof config?.profileDir === 'string' && config.profileDir !== '') {
+    return config.profileDir
+  }
+  const profileDir = safeGet(ctx, 'profileContext')?.dir
+  if (typeof profileDir === 'string' && profileDir !== '') {
+    return profileDir
+  }
+  return join(resolveDshHome(ctx), 'profiles', 'desktop')
+}
+
 function resolveSettingsPath(ctx, config) {
   if (typeof config?.settingsPath === 'string' && config.settingsPath !== '') {
     return config.settingsPath
   }
-  const profileDir = safeGet(ctx, 'profileContext')?.dir
-  if (typeof profileDir === 'string' && profileDir !== '') {
-    return join(profileDir, 'plugin-data', 'dsh-local-tweaks', 'settings.json')
-  }
-  return join(resolveDshHome(ctx), 'profiles', 'desktop', 'plugin-data', 'dsh-local-tweaks', 'settings.json')
+  return join(resolveProfileDir(ctx, config), 'plugin-data', 'dsh-local-tweaks', 'settings.json')
 }
 
 function resolveTarkovPrefsPath(ctx, config) {
@@ -246,7 +258,12 @@ function respondSfx(request, tarkovPrefsPath, tarkovSoundsDir, bundledSfxDir, ta
 }
 
 export function apply(ctx, config = {}) {
+  const profileDir = resolveProfileDir(ctx, config)
   const settingsPath = resolveSettingsPath(ctx, config)
+  const perfPatchScriptPath =
+    typeof config?.perfPatchScriptPath === 'string' && config.perfPatchScriptPath !== ''
+      ? config.perfPatchScriptPath
+      : PERF_PATCH_SCRIPT_PATH
   const tarkovPrefsPath = resolveTarkovPrefsPath(ctx, config)
   const tarkovSoundsDir = resolveTarkovSoundsDir(ctx, config)
   const bundledSfxDir = resolveBundledSfxDir(config)
@@ -317,7 +334,23 @@ export function apply(ctx, config = {}) {
       fetch: (request) => respondSfx(request, tarkovPrefsPath, tarkovSoundsDir, bundledSfxDir, tarkovSfxDir),
     })
 
+    const disposePerfPatches = connection.fetch.register({
+      path: PERF_PATCHES_ROUTE,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: () => {
+        try {
+          return jsonResponse(inspectPerfPatchStatus({ profileDir, scriptPath: perfPatchScriptPath }))
+        } catch (error) {
+          return jsonResponse({
+            error: `failed to inspect perf patches: ${error instanceof Error ? error.message : String(error)}`,
+          }, 500)
+        }
+      },
+    })
+
     return () => {
+      disposePerfPatches()
       disposeSfx()
       disposeSettings()
       disposeExport()

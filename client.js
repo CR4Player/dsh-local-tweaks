@@ -6,6 +6,7 @@ window.__ModuleLoader__.load({
 
     const SETTINGS_ROUTE = 'api/local-tweaks.settings'
     const SFX_ROUTE = 'api/local-tweaks.sfx'
+    const PERF_PATCHES_ROUTE = 'api/local-tweaks.perf-patches'
     const STORAGE_KEY = 'dsh-local-tweaks:settings'
 
     const ADAPTIVE_STYLE_ID = 'dsh-adaptive-header'
@@ -58,6 +59,23 @@ window.__ModuleLoader__.load({
         enabled: '已开启',
         disabled: '已关闭',
         saveFailed: '保存设置失败',
+        perfTitle: '第三方插件性能补丁（只读状态）',
+        perfDesc: '本插件内置 scripts/patch-third-party-perf.mjs 离线补丁脚本。仅在打开本设置页时按需检测一次（零常驻开销）；目标插件升级覆盖后，请关闭 DSH 再运行脚本。',
+        perfRefresh: '刷新状态',
+        perfLoading: '检测中…',
+        perfLoadFailed: '检测补丁状态失败',
+        perfAllPatched: '已全部生效',
+        perfNeedsAttention: '有补丁未生效',
+        perfNoneInstalled: '未安装目标插件',
+        perfStatusPatched: '已生效',
+        perfStatusPending: '未生效（升级后已覆盖）',
+        perfStatusPartial: '部分生效',
+        perfStatusMissing: '未安装',
+        perfCopyApply: '复制应用命令',
+        perfCopyCheck: '复制检查命令',
+        perfCopied: '已复制',
+        perfCloseHint: '运行命令前请先关闭 DSH；支持追加 --restore 从备份还原。',
+        perfRetiredLabel: '已退休',
         menu: '导出为原样 HTML',
         turn: '导出本轮',
         busy: '导出中…',
@@ -95,6 +113,23 @@ window.__ModuleLoader__.load({
         enabled: 'Enabled',
         disabled: 'Disabled',
         saveFailed: 'Failed to save settings',
+        perfTitle: 'Third-Party Perf Patches (Read-Only)',
+        perfDesc: 'Bundled offline patcher scripts/patch-third-party-perf.mjs. Checked on demand only when this settings page is opened (zero background cost). Re-run after closing DSH whenever a target plugin updates.',
+        perfRefresh: 'Refresh',
+        perfLoading: 'Checking…',
+        perfLoadFailed: 'Failed to check patch status',
+        perfAllPatched: 'All Applied',
+        perfNeedsAttention: 'Needs Re-apply',
+        perfNoneInstalled: 'No Targets',
+        perfStatusPatched: 'Applied',
+        perfStatusPending: 'Pending (Overwritten)',
+        perfStatusPartial: 'Partial',
+        perfStatusMissing: 'Not Installed',
+        perfCopyApply: 'Copy Apply Command',
+        perfCopyCheck: 'Copy Check Command',
+        perfCopied: 'Copied',
+        perfCloseHint: 'Close DSH before running the script; append --restore to revert from backup.',
+        perfRetiredLabel: 'Retired',
         menu: 'Export as HTML',
         turn: 'Export this turn',
         busy: 'Exporting…',
@@ -313,6 +348,78 @@ header[data-window-drag]:has([data-slot="conversation.session.header.actions"]) 
 }
 .dsh-lt-badge[data-on="false"] {
   background: rgba(127, 127, 127, .14);
+  color: var(--dsw-alias-label-tertiary);
+}
+.dsh-lt-badge[data-state="ok"] {
+  background: rgba(34, 197, 94, .16);
+  color: #16a34a;
+}
+.dsh-lt-badge[data-state="warn"] {
+  background: rgba(245, 158, 11, .18);
+  color: #d97706;
+}
+.dsh-lt-badge[data-state="muted"] {
+  background: rgba(127, 127, 127, .14);
+  color: var(--dsw-alias-label-tertiary);
+}
+.dsh-lt-patch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dsh-lt-patch-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: var(--dsw-radius-sm, 8px);
+  border: 1px solid var(--dsw-alias-border-primary, rgba(127, 127, 127, .14));
+  background: var(--dsw-alias-bg-primary, rgba(127, 127, 127, .04));
+}
+.dsh-lt-patch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dsh-lt-patch-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.dsh-lt-patch-ver {
+  margin-left: 6px;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--dsw-alias-label-tertiary);
+}
+.dsh-lt-patch-summary {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--dsw-alias-label-secondary);
+}
+.dsh-lt-code-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dsh-lt-code {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: var(--dsw-radius-sm, 8px);
+  border: 1px solid var(--dsw-alias-border-primary, rgba(127, 127, 127, .18));
+  background: rgba(0, 0, 0, .06);
+  color: var(--dsw-alias-label-primary);
+  font: 11.5px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.dsh-lt-note {
+  font-size: 12px;
+  line-height: 1.45;
   color: var(--dsw-alias-label-tertiary);
 }
 .dsh-lt-desc {
@@ -2259,11 +2366,97 @@ button[data-process-activity][aria-controls],
       }
     }
 
-    function createSettingsSection(store, player) {
+    async function copyPlainText(text) {
+      if (typeof text !== 'string' || text === '') return false
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(text)
+          return true
+        }
+      } catch {
+        // Fall through to execCommand fallback.
+      }
+      try {
+        if (typeof document === 'undefined' || typeof document.createElement !== 'function' || !document.body) {
+          return false
+        }
+        const area = document.createElement('textarea')
+        area.value = text
+        area.setAttribute('readonly', '')
+        area.style.position = 'fixed'
+        area.style.opacity = '0'
+        document.body.appendChild(area)
+        area.select()
+        const ok = typeof document.execCommand === 'function' ? document.execCommand('copy') : false
+        area.remove()
+        return Boolean(ok)
+      } catch {
+        return false
+      }
+    }
+
+    function createSettingsSection(store, player, ctx) {
       return function LocalTweaksSettings() {
         const snapshot = React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+        const [perfState, setPerfState] = React.useState({ loading: true, data: null, error: null })
+        const [copiedKind, setCopiedKind] = React.useState(null)
+        const copyTimerRef = React.useRef(null)
+        const aliveRef = React.useRef(true)
         const s = snapshot.settings
         const t = dict()
+        const isEn = localeParam() === 'en'
+
+        const loadPerfStatus = (isCancelled = () => false, prevData = null) => {
+          setPerfState({ loading: true, data: prevData, error: null })
+          fetch(PERF_PATCHES_ROUTE, { method: 'GET' })
+            .then(async (res) => {
+              if (!res.ok) {
+                const detail = await res.text().catch(() => '')
+                throw new Error(`HTTP ${res.status}${detail ? ` ${detail}` : ''}`)
+              }
+              return res.json()
+            })
+            .then((data) => {
+              if (isCancelled() || !aliveRef.current) return
+              setPerfState({ loading: false, data, error: null })
+            })
+            .catch((error) => {
+              if (isCancelled() || !aliveRef.current) return
+              const msg = error instanceof Error ? error.message : String(error)
+              setPerfState({ loading: false, data: prevData, error: `${t.perfLoadFailed}: ${msg}` })
+            })
+        }
+
+        React.useEffect(() => {
+          let cancelled = false
+          aliveRef.current = true
+          loadPerfStatus(() => cancelled, null)
+          return () => {
+            cancelled = true
+            aliveRef.current = false
+            if (copyTimerRef.current !== null) {
+              clearTimeout(copyTimerRef.current)
+              copyTimerRef.current = null
+            }
+          }
+        }, [])
+
+        const handleCopy = async (kind, text) => {
+          const ok = await copyPlainText(text)
+          if (!aliveRef.current) return
+          if (!ok) {
+            if (typeof ctx?.contextMenus?.notify === 'function') {
+              ctx.contextMenus.notify(t.perfLoadFailed, false)
+            }
+            return
+          }
+          setCopiedKind(kind)
+          if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
+          copyTimerRef.current = setTimeout(() => {
+            copyTimerRef.current = null
+            if (aliveRef.current) setCopiedKind(null)
+          }, 2000)
+        }
 
         const renderSwitchCard = (key, title, desc, checked, subcontrols = null) =>
           h('div', { key, className: 'dsh-lt-card' }, [
@@ -2377,6 +2570,104 @@ button[data-process-activity][aria-controls],
           ]),
         ]
 
+        const perfData = perfState.data
+        const perfPlugins = Array.isArray(perfData?.plugins) ? perfData.plugins : []
+        const installedPlugins = perfPlugins.filter((item) => item.status !== 'missing')
+        const allPatched = installedPlugins.length > 0 && installedPlugins.every((item) => item.status === 'patched')
+        const anyNeedsAttention = installedPlugins.some((item) => item.status === 'pending' || item.status === 'partial')
+        const overallBadge = perfState.loading && !perfData
+          ? { text: t.perfLoading, state: 'muted' }
+          : perfState.error && !perfData
+            ? { text: t.perfLoadFailed, state: 'warn' }
+            : installedPlugins.length === 0
+              ? { text: t.perfNoneInstalled, state: 'muted' }
+              : anyNeedsAttention
+                ? { text: t.perfNeedsAttention, state: 'warn' }
+                : allPatched
+                  ? { text: t.perfAllPatched, state: 'ok' }
+                  : { text: t.perfNoneInstalled, state: 'muted' }
+
+        const statusMeta = (status) => {
+          if (status === 'patched') return { label: t.perfStatusPatched, state: 'ok' }
+          if (status === 'pending') return { label: t.perfStatusPending, state: 'warn' }
+          if (status === 'partial') return { label: t.perfStatusPartial, state: 'warn' }
+          return { label: t.perfStatusMissing, state: 'muted' }
+        }
+
+        const retiredList = Array.isArray(perfData?.retired) ? perfData.retired : []
+        const perfPatchCard = h('div', { key: 'perfPatches', className: 'dsh-lt-card', 'data-dsh-lt-perf-card': 'true' }, [
+          h('div', { key: 'head', className: 'dsh-lt-card-head' }, [
+            h('div', { key: 'info', className: 'dsh-lt-info' }, [
+              h('div', { key: 'name-row', className: 'dsh-lt-name-row' }, [
+                h('span', { key: 'name', className: 'dsh-lt-name' }, t.perfTitle),
+                h('span', {
+                  key: 'badge',
+                  className: 'dsh-lt-badge',
+                  'data-state': overallBadge.state,
+                }, overallBadge.text),
+              ]),
+              h('span', { key: 'desc', className: 'dsh-lt-desc' }, t.perfDesc),
+            ]),
+            h('button', {
+              key: 'refresh',
+              type: 'button',
+              className: 'dsh-lt-btn',
+              disabled: perfState.loading || undefined,
+              onClick: () => loadPerfStatus(() => false, perfData),
+            }, perfState.loading ? t.perfLoading : t.perfRefresh),
+          ]),
+          h('div', { key: 'sub', className: 'dsh-lt-subcontrols' }, [
+            perfState.error ? h('div', { key: 'err', className: 'dsh-lt-error' }, perfState.error) : null,
+            perfPlugins.length > 0
+              ? h('div', { key: 'plugins', className: 'dsh-lt-patch-list' }, perfPlugins.map((item) => {
+                  const meta = statusMeta(item.status)
+                  const summary = isEn ? item.summaryEn : item.summaryZh
+                  return h('div', { key: item.plugin, className: 'dsh-lt-patch-item' }, [
+                    h('div', { key: 'head', className: 'dsh-lt-patch-head' }, [
+                      h('span', { key: 'name', className: 'dsh-lt-patch-name' }, [
+                        item.plugin,
+                        item.version ? h('span', { key: 'ver', className: 'dsh-lt-patch-ver' }, `@${item.version}`) : null,
+                      ]),
+                      h('span', {
+                        key: 'badge',
+                        className: 'dsh-lt-badge',
+                        'data-state': meta.state,
+                      }, meta.label),
+                    ]),
+                    summary ? h('span', { key: 'summary', className: 'dsh-lt-patch-summary' }, summary) : null,
+                  ])
+                }))
+              : null,
+            retiredList.length > 0
+              ? h('div', { key: 'retired', className: 'dsh-lt-note' }, retiredList.map((item) =>
+                  `${t.perfRetiredLabel}：${item.plugin} (${item.since}) — ${isEn ? item.reasonEn : item.reasonZh}`,
+                ).join(' · '))
+              : null,
+            perfData?.command
+              ? h('div', { key: 'cmd', className: 'dsh-lt-code-row' }, [
+                  h('pre', { key: 'pre', className: 'dsh-lt-code' }, perfData.command),
+                  h('div', { key: 'actions', className: 'dsh-lt-actions' }, [
+                    h('button', {
+                      key: 'copy-apply',
+                      type: 'button',
+                      className: 'dsh-lt-btn',
+                      onClick: () => void handleCopy('apply', perfData.command),
+                    }, copiedKind === 'apply' ? t.perfCopied : t.perfCopyApply),
+                    perfData.checkCommand
+                      ? h('button', {
+                          key: 'copy-check',
+                          type: 'button',
+                          className: 'dsh-lt-btn',
+                          onClick: () => void handleCopy('check', perfData.checkCommand),
+                        }, copiedKind === 'check' ? t.perfCopied : t.perfCopyCheck)
+                      : null,
+                  ]),
+                  h('span', { key: 'hint', className: 'dsh-lt-note' }, t.perfCloseHint),
+                ])
+              : null,
+          ]),
+        ])
+
         return h('div', { className: 'dsh-lt-panel' }, [
           h('div', { key: 'header', className: 'dsh-lt-header' }, [
             h('h3', { key: 'title', className: 'dsh-lt-title' }, t.settingsTitle),
@@ -2387,6 +2678,7 @@ button[data-process-activity][aria-controls],
             renderSwitchCard('sessionExport', t.exportTitle, t.exportDesc, s.sessionExport),
             renderSwitchCard('tarkovBanner', t.bannerTitle, t.bannerDesc, s.tarkovBanner, bannerSubcontrols),
             renderSwitchCard('tarkovSfx', t.sfxTitle, t.sfxDesc, s.tarkovSfx, sfxSubcontrols),
+            perfPatchCard,
           ]),
           snapshot.error && h('div', { key: 'error', className: 'dsh-lt-error' }, snapshot.error),
         ])
@@ -2405,7 +2697,7 @@ button[data-process-activity][aria-controls],
           id: 'dsh-local-tweaks',
           order: 870,
           label: () => dict().settingsTitle,
-        }, createSettingsSection(store, player)))
+        }, createSettingsSection(store, player, ctx)))
 
         let disposeAdaptive = null
         let disposeExport = null

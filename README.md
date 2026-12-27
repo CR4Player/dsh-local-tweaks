@@ -40,7 +40,7 @@ DeepSeek Harness（DSH）本地增强合集插件，在 **设置 → 本地增�
 
 - `@michengai/dsh-archive-manager`：3 处全局 `scroll`/`resize` 监听改为 `{ passive: true }` + `requestAnimationFrame` 合帧（结构化正则匹配，不依赖混淆变量名）。
 - `dsh-prompt`：两处 `300–350ms` `setInterval` 放宽为 `2500ms` 并跳过隐藏页。
-- `dsh-purge`：两处 `MutationObserver` 增加 `150ms` 节流并放宽兜底定时器至 `3000ms`、主题监听移除 `"style"` 过滤并合帧、`tick` 放宽至 `1500ms`。
+- `dsh-purge`（`>= 1.1.86`）：上游已重构（移至 `lib/client.js`，移除无节流全树 `MutationObserver`、`400ms` 定时器与毛玻璃），已从补丁列表移除。
 
 ```bash
 npm run patch:perf
