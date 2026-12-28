@@ -70,21 +70,14 @@ test('host settings persistence, sanitization, and gated session export route', 
     applyHost(host1.ctx, { settingsPath, tarkovPrefsPath: null, tarkovSfxDir: null })
 
     const settingsRoute = host1.routes.get('/api/local-tweaks.settings')
-    const exportRoute = host1.routes.get('/api/session.faithful')
     const sfxRoute = host1.routes.get('/api/local-tweaks.sfx')
     assert.ok(settingsRoute)
-    assert.ok(exportRoute)
+    assert.equal(host1.routes.has('/api/session.faithful'), false)
     assert.ok(sfxRoute)
 
     const initialRes = await settingsRoute.fetch(new Request('http://localhost/api/local-tweaks.settings'))
     assert.equal(initialRes.status, 200)
     assert.deepEqual(await initialRes.json(), DEFAULT_SETTINGS)
-
-    const exportOk = await exportRoute.fetch(new Request('http://localhost/api/session.faithful?sessionId=s1'))
-    assert.equal(exportOk.status, 200)
-    const html = await exportOk.text()
-    assert.match(html, /^<!doctype html>/i)
-    assert.match(html, /<title>s1<\/title>/)
 
     const disableRes = await settingsRoute.fetch(new Request('http://localhost/api/local-tweaks.settings', {
       method: 'POST',
@@ -103,9 +96,6 @@ test('host settings persistence, sanitization, and gated session export route', 
       tarkovSfxVolume: 0,
     }
     assert.deepEqual(await disableRes.json(), expectedAfter)
-
-    const exportBlocked = await exportRoute.fetch(new Request('http://localhost/api/session.faithful?sessionId=s1'))
-    assert.equal(exportBlocked.status, 403)
 
     const persisted = JSON.parse(readFileSync(settingsPath, 'utf8'))
     assert.deepEqual(persisted, expectedAfter)
@@ -168,6 +158,7 @@ test('host sfx route resolves custom dataUrl, fallback m4a, 204, and 400', async
     const doneRes = await sfxRoute.fetch(new Request('http://localhost/api/local-tweaks.sfx?type=done'))
     assert.equal(doneRes.status, 200)
     assert.equal(doneRes.headers.get('content-type'), 'audio/mp4')
+    assert.equal(doneRes.headers.get('x-content-type-options'), 'nosniff')
     assert.deepEqual(Buffer.from(await doneRes.arrayBuffer()), customBytes)
 
     const approvalRes = await sfxRoute.fetch(new Request('http://localhost/api/local-tweaks.sfx?type=approval'))
@@ -181,8 +172,61 @@ test('host sfx route resolves custom dataUrl, fallback m4a, 204, and 400', async
     const toolErrRes = await sfxRoute.fetch(new Request('http://localhost/api/local-tweaks.sfx?type=tool_error'))
     assert.equal(toolErrRes.status, 200)
     assert.equal(toolErrRes.headers.get('content-type'), 'audio/mp4')
+    assert.equal(toolErrRes.headers.get('x-content-type-options'), 'nosniff')
     assert.deepEqual(Buffer.from(await toolErrRes.arrayBuffer()), soundsBytes)
 
+    host.dispose()
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+test('host sfx route rejects non-audio dataUrl MIME and writeChain recovers after failed write', async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), 'dsh-local-tweaks-audit-'))
+  const prefsPath = join(tempDir, 'prefs.json')
+  const settingsAsDir = join(tempDir, 'settings.json')
+  mkdirSync(settingsAsDir)
+  writeFileSync(prefsPath, JSON.stringify({
+    sfx: {
+      sounds: {
+        done: { dataUrl: `data:text/html;base64,${Buffer.from('<script>alert(1)</script>').toString('base64')}` },
+      },
+    },
+  }), 'utf8')
+  try {
+    const host = createMockHostContext()
+    applyHost(host.ctx, {
+      settingsPath: settingsAsDir,
+      tarkovPrefsPath: prefsPath,
+      tarkovSoundsDir: null,
+      bundledSfxDir: null,
+      tarkovSfxDir: null,
+    })
+    const sfxRes = await host.routes.get('/api/local-tweaks.sfx').fetch(
+      new Request('http://localhost/api/local-tweaks.sfx?type=done'),
+    )
+    assert.equal(sfxRes.status, 204)
+
+    const settingsRoute = host.routes.get('/api/local-tweaks.settings')
+    const failRes = await settingsRoute.fetch(new Request('http://localhost/api/local-tweaks.settings', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tarkovSfxVolume: 80 }),
+    }))
+    assert.equal(failRes.status, 500)
+    // Memory state must not advance on failed persist
+    const afterFail = await (await settingsRoute.fetch(new Request('http://localhost/api/local-tweaks.settings'))).json()
+    assert.equal(afterFail.tarkovSfxVolume, DEFAULT_SETTINGS.tarkovSfxVolume)
+
+    // Remove blocking directory; subsequent write must succeed (chain not poisoned)
+    rmSync(settingsAsDir, { recursive: true, force: true })
+    const okRes = await settingsRoute.fetch(new Request('http://localhost/api/local-tweaks.settings', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ tarkovSfxVolume: 42 }),
+    }))
+    assert.equal(okRes.status, 200)
+    assert.equal((await okRes.json()).tarkovSfxVolume, 42)
     host.dispose()
   } finally {
     rmSync(tempDir, { recursive: true, force: true })

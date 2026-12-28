@@ -888,17 +888,27 @@ button[data-process-activity][aria-controls],
       })
     }
 
+    const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024
+    const INLINE_IMAGE_CONCURRENCY = 4
+    const INLINE_IMAGE_TIMEOUT_MS = 8000
+
     async function inlineImages(imgPairs) {
-      for (const [origImg, clonedImg] of imgPairs) {
+      let cursor = 0
+      const processOne = async ([origImg, clonedImg]) => {
         const rawSrc = origImg.currentSrc || origImg.getAttribute?.('src') || origImg.src || ''
-        if (!rawSrc || rawSrc.startsWith('data:')) continue
+        if (!rawSrc || rawSrc.startsWith('data:')) return
         let dataUrl = ''
         try {
           if (typeof fetch === 'function') {
-            const res = await fetch(rawSrc)
+            const init = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+              ? { signal: AbortSignal.timeout(INLINE_IMAGE_TIMEOUT_MS) }
+              : undefined
+            const res = await fetch(rawSrc, init)
             if (res.ok) {
               const blob = await res.blob()
-              dataUrl = await blobToDataUrl(blob)
+              if (blob.size <= MAX_INLINE_IMAGE_BYTES) {
+                dataUrl = await blobToDataUrl(blob)
+              }
             }
           }
         } catch {
@@ -912,7 +922,8 @@ button[data-process-activity][aria-controls],
             const c2d = cvs.getContext?.('2d')
             if (c2d) {
               c2d.drawImage(origImg, 0, 0)
-              dataUrl = cvs.toDataURL('image/png')
+              const candidate = cvs.toDataURL('image/png')
+              if (candidate.length <= MAX_INLINE_IMAGE_BYTES * 1.4) dataUrl = candidate
             }
           } catch {
             // Keep original URL if tainted or unavailable.
@@ -923,6 +934,13 @@ button[data-process-activity][aria-controls],
           clonedImg.removeAttribute?.('srcset')
         }
       }
+      const workers = Array.from({ length: Math.min(INLINE_IMAGE_CONCURRENCY, imgPairs.length) }, async () => {
+        while (cursor < imgPairs.length) {
+          const idx = cursor++
+          await processOne(imgPairs[idx])
+        }
+      })
+      await Promise.all(workers)
     }
 
     function freezeCanvasElement(orig) {
@@ -1202,9 +1220,15 @@ button[data-process-activity][aria-controls],
       } else if (tag === 'IFRAME') {
         try {
           const idoc = orig.contentDocument
-          if (idoc?.documentElement?.outerHTML) {
-            clone.setAttribute('srcdoc', `<!doctype html>${idoc.documentElement.outerHTML}`)
-            clone.removeAttribute?.('src')
+          if (idoc?.documentElement) {
+            const clonedDocEl = idoc.documentElement.cloneNode(true)
+            for (const scriptEl of Array.from(clonedDocEl.querySelectorAll?.('script') || [])) {
+              scriptEl.remove()
+            }
+            if (typeof clonedDocEl.outerHTML === 'string') {
+              clone.setAttribute('srcdoc', `<!doctype html>${clonedDocEl.outerHTML}`)
+              clone.removeAttribute?.('src')
+            }
           }
         } catch {
           // Cross-origin iframe; leave as-is.
@@ -1857,16 +1881,23 @@ button[data-process-activity][aria-controls],
         const promise = (async () => {
           try {
             const res = await fetch(`${SFX_ROUTE}?type=${encodeURIComponent(type)}`, { method: 'GET' })
-            if (res.status === 204 || !res.ok) return null
+            if (res.status === 204) return { buffer: null, cacheable: true }
+            if (!res.ok) return { buffer: null, cacheable: false }
             const arr = await res.arrayBuffer()
-            if (disposed || !ac || typeof ac.decodeAudioData !== 'function') return null
-            return await ac.decodeAudioData(arr)
+            if (disposed || !ac || typeof ac.decodeAudioData !== 'function') {
+              return { buffer: null, cacheable: false }
+            }
+            return { buffer: await ac.decodeAudioData(arr), cacheable: true }
           } catch {
-            return null
+            return { buffer: null, cacheable: false }
           }
         })()
-        bufferCache.set(type, promise)
-        return promise
+        const bufferPromise = promise.then((result) => {
+          if (!result.cacheable && bufferCache.get(type) === bufferPromise) bufferCache.delete(type)
+          return result.buffer
+        })
+        bufferCache.set(type, bufferPromise)
+        return bufferPromise
       }
 
       const playSynthFallback = (ac, type, gainVal) => {
@@ -2274,6 +2305,8 @@ button[data-process-activity][aria-controls],
       let disposed = false
       let editSeq = 0
       let persistChain = Promise.resolve()
+      let debounceTimer = null
+      let pendingCommit = null
 
       const emit = () => {
         for (const listener of [...listeners]) listener()
@@ -2299,17 +2332,7 @@ button[data-process-activity][aria-controls],
         }
       }
 
-      const commit = (patch, { lockKey = null } = {}) => {
-        if (lockKey !== null && state.savingKey !== null) return
-        const seq = ++editSeq
-        const prev = state.settings
-        const next = sanitizeSettings({ ...prev, ...patch }, prev)
-        if (lockKey === null && settingsEqual(prev, next)) return
-
-        state = { settings: next, savingKey: lockKey, error: null }
-        writeCachedSettings(next)
-        emit()
-
+      const enqueuePersist = ({ seq, prev, next, lockKey }) => {
         persistChain = persistChain.then(async () => {
           if (disposed) return
           try {
@@ -2350,6 +2373,47 @@ button[data-process-activity][aria-controls],
         })
       }
 
+      const flushPending = () => {
+        if (debounceTimer !== null) {
+          clearTimeout(debounceTimer)
+          debounceTimer = null
+        }
+        if (pendingCommit !== null) {
+          const item = pendingCommit
+          pendingCommit = null
+          enqueuePersist(item)
+        }
+      }
+
+      const commit = (patch, { lockKey = null, debounceMs = 0 } = {}) => {
+        if (lockKey !== null) {
+          if (state.savingKey !== null) return
+          flushPending()
+        }
+        const seq = ++editSeq
+        const prev = pendingCommit ? pendingCommit.prev : state.settings
+        const next = sanitizeSettings({ ...state.settings, ...patch }, state.settings)
+        if (lockKey === null && settingsEqual(state.settings, next)) return
+
+        state = { settings: next, savingKey: lockKey, error: null }
+        writeCachedSettings(next)
+        emit()
+
+        if (debounceMs > 0 && lockKey === null) {
+          pendingCommit = { seq, prev, next, lockKey: null }
+          if (debounceTimer !== null) clearTimeout(debounceTimer)
+          debounceTimer = setTimeout(() => {
+            debounceTimer = null
+            const item = pendingCommit
+            pendingCommit = null
+            if (item) enqueuePersist(item)
+          }, debounceMs)
+          return
+        }
+
+        enqueuePersist({ seq, prev, next, lockKey })
+      }
+
       return {
         getSnapshot: () => state,
         subscribe: (listener) => {
@@ -2358,8 +2422,10 @@ button[data-process-activity][aria-controls],
         },
         syncFromHost,
         toggle: (key) => commit({ [key]: !state.settings[key] }, { lockKey: key }),
-        update: (patch) => commit(patch),
+        update: (patch, opts) => commit(patch, opts),
+        flush: flushPending,
         dispose: () => {
+          flushPending()
           disposed = true
           listeners.clear()
         },
@@ -2498,7 +2564,7 @@ button[data-process-activity][aria-controls],
               value: String(s.tarkovBannerOpacity),
               className: 'dsh-lt-range',
               'aria-label': t.bannerOpacity,
-              onChange: (e) => store.update({ tarkovBannerOpacity: Number(e.target.value) }),
+              onChange: (e) => store.update({ tarkovBannerOpacity: Number(e.target.value) }, { debounceMs: 250 }),
             }),
             h('span', { key: 'val', className: 'dsh-lt-value' }, `${Math.round(s.tarkovBannerOpacity * 100)}%`),
           ]),
@@ -2510,7 +2576,7 @@ button[data-process-activity][aria-controls],
               value: s.tarkovBannerText1,
               className: 'dsh-lt-input',
               'aria-label': t.bannerLine1,
-              onChange: (e) => store.update({ tarkovBannerText1: e.target.value }),
+              onChange: (e) => store.update({ tarkovBannerText1: e.target.value }, { debounceMs: 250 }),
             }),
           ]),
           h('div', { key: 'line2-row', className: 'dsh-lt-row' }, [
@@ -2521,7 +2587,7 @@ button[data-process-activity][aria-controls],
               value: s.tarkovBannerText2,
               className: 'dsh-lt-input',
               'aria-label': t.bannerLine2,
-              onChange: (e) => store.update({ tarkovBannerText2: e.target.value }),
+              onChange: (e) => store.update({ tarkovBannerText2: e.target.value }, { debounceMs: 250 }),
             }),
           ]),
         ]
@@ -2538,7 +2604,7 @@ button[data-process-activity][aria-controls],
               value: String(s.tarkovSfxVolume),
               className: 'dsh-lt-range',
               'aria-label': t.sfxVolume,
-              onChange: (e) => store.update({ tarkovSfxVolume: Number(e.target.value) }),
+              onChange: (e) => store.update({ tarkovSfxVolume: Number(e.target.value) }, { debounceMs: 250 }),
             }),
             h('span', { key: 'val', className: 'dsh-lt-value' }, `${s.tarkovSfxVolume}%`),
           ]),

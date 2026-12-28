@@ -14,7 +14,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -266,7 +266,14 @@ function runCli(argv = process.argv.slice(2)) {
     if (!checkOnly && fileChanged) {
       const hadBak = existsSync(bakPath)
       if (!hadBak || !hadAnyMarker) copyFileSync(filePath, bakPath)
-      writeFileSync(filePath, content, 'utf8')
+      const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`
+      try {
+        writeFileSync(tmpPath, content, 'utf8')
+        renameSync(tmpPath, filePath)
+      } catch (err) {
+        try { unlinkSync(tmpPath) } catch {}
+        throw err
+      }
 
       const check = syntaxCheck(filePath)
       if (!check.ok) {

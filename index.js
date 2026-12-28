@@ -2,37 +2,34 @@
  * Host side for @local/dsh-local-tweaks:
  * 1. Persists per-feature toggle & Tarkov Lite state in plugin-data/dsh-local-tweaks/settings.json
  *    and exposes GET/POST /api/local-tweaks.settings.
- * 2. Serves GET/HEAD /api/session.faithful when `sessionExport` is enabled.
- * 3. Serves GET /api/local-tweaks.sfx for custom or fallback task status sound effects.
- * 4. Serves read-only GET /api/local-tweaks.perf-patches for on-demand patch status inspection.
+ * 2. Serves GET /api/local-tweaks.sfx for custom or fallback task status sound effects.
+ * 3. Serves read-only GET /api/local-tweaks.perf-patches for on-demand patch status inspection.
  */
 
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import {
-  buildDocument,
-  collectTurns,
-  downloadName,
-  genuiDir,
-  pickTurn,
-  prettyDownloadName,
-  seqOfMessage,
-  sessionInfo,
-  splitMessage,
-} from './lib/render.js'
 import { inspectPerfPatchStatus } from './scripts/patch-third-party-perf.mjs'
 
 export const name = 'local-tweaks'
 export const inject = ['connection']
 
 const SETTINGS_ROUTE = '/api/local-tweaks.settings'
-const EXPORT_ROUTE = '/api/session.faithful'
 const SFX_ROUTE = '/api/local-tweaks.sfx'
 const PERF_PATCHES_ROUTE = '/api/local-tweaks.perf-patches'
 const ALLOWED_SFX_TYPES = new Set(['done', 'approval', 'error', 'tool_error'])
+const ALLOWED_SFX_MIMES = new Set([
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/mpeg',
+  'audio/ogg',
+  'audio/wav',
+  'audio/webm',
+  'audio/aac',
+])
+const MAX_SFX_BYTES = 5 * 1024 * 1024
 const PLUGIN_ROOT = dirname(fileURLToPath(import.meta.url))
 const BUNDLED_SFX_DIR = join(PLUGIN_ROOT, 'assets', 'sfx')
 const PERF_PATCH_SCRIPT_PATH = join(PLUGIN_ROOT, 'scripts', 'patch-third-party-perf.mjs')
@@ -201,31 +198,46 @@ function jsonResponse(data, status = 200) {
   })
 }
 
-function respondSfx(request, tarkovPrefsPath, tarkovSoundsDir, bundledSfxDir, tarkovSfxDir) {
+async function readTarkovPrefsAsync(tarkovPrefsPath) {
+  if (!tarkovPrefsPath) return null
+  try {
+    const parsed = JSON.parse(await readFile(tarkovPrefsPath, 'utf8'))
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+async function respondSfx(request, tarkovPrefsPath, tarkovSoundsDir, bundledSfxDir, tarkovSfxDir) {
   const url = new URL(request.url)
   const type = url.searchParams.get('type')
   if (!type || !ALLOWED_SFX_TYPES.has(type)) {
     return new Response('invalid sfx type', { status: 400 })
   }
 
-  const prefs = readTarkovPrefs(tarkovPrefsPath)
+  const prefs = await readTarkovPrefsAsync(tarkovPrefsPath)
   const dataUrl = prefs?.sfx?.sounds?.[type]?.dataUrl
   if (typeof dataUrl === 'string' && dataUrl !== '') {
     const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl)
     if (match) {
-      try {
-        const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64')
-        if (buffer.length > 0) {
-          return new Response(buffer, {
-            status: 200,
-            headers: {
-              'content-type': match[1],
-              'cache-control': 'no-store',
-            },
-          })
+      const mime = match[1].trim().toLowerCase()
+      if (ALLOWED_SFX_MIMES.has(mime)) {
+        try {
+          const b64 = match[2].replace(/\s+/g, '')
+          const buffer = Buffer.from(b64, 'base64')
+          if (buffer.length > 0 && buffer.length <= MAX_SFX_BYTES) {
+            return new Response(buffer, {
+              status: 200,
+              headers: {
+                'content-type': mime,
+                'x-content-type-options': 'nosniff',
+                'cache-control': 'no-store',
+              },
+            })
+          }
+        } catch {
+          // Fall through to file fallbacks.
         }
-      } catch {
-        // Fall through to file fallbacks.
       }
     }
   }
@@ -233,19 +245,20 @@ function respondSfx(request, tarkovPrefsPath, tarkovSoundsDir, bundledSfxDir, ta
   for (const dir of [tarkovSoundsDir, bundledSfxDir, tarkovSfxDir]) {
     if (!dir) continue
     const assetPath = join(dir, `${type}.m4a`)
-    if (existsSync(assetPath)) {
-      try {
-        const buffer = readFileSync(assetPath)
+    try {
+      const buffer = await readFile(assetPath)
+      if (buffer.length > 0 && buffer.length <= MAX_SFX_BYTES) {
         return new Response(buffer, {
           status: 200,
           headers: {
             'content-type': 'audio/mp4',
+            'x-content-type-options': 'nosniff',
             'cache-control': 'no-store',
           },
         })
-      } catch {
-        // Fall through to next fallback / synthesized client chime.
       }
+    } catch {
+      // Fall through to next fallback / synthesized client chime.
     }
   }
 
@@ -270,16 +283,23 @@ export function apply(ctx, config = {}) {
   const tarkovSfxDir = resolveTarkovSfxDir(ctx, config)
   let state = loadInitialSettings(settingsPath, config, tarkovPrefsPath)
   let writeChain = Promise.resolve()
+  let writeSeq = 0
 
   const persist = (next) => {
-    state = next
-    writeChain = writeChain.then(async () => {
+    const task = writeChain.then(async () => {
       await mkdir(dirname(settingsPath), { recursive: true })
-      const tempPath = `${settingsPath}.${process.pid}.${Date.now()}.tmp`
-      await writeFile(tempPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
-      await rename(tempPath, settingsPath)
+      const tempPath = `${settingsPath}.${process.pid}.${Date.now()}.${++writeSeq}.tmp`
+      try {
+        await writeFile(tempPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+        await rename(tempPath, settingsPath)
+        state = next
+      } catch (error) {
+        await unlink(tempPath).catch(() => {})
+        throw error
+      }
     })
-    return writeChain
+    writeChain = task.catch(() => {})
+    return task
   }
 
   ctx.effect(() => {
@@ -315,18 +335,6 @@ export function apply(ctx, config = {}) {
       },
     })
 
-    const disposeExport = connection.fetch.register({
-      path: EXPORT_ROUTE,
-      methods: ['GET', 'HEAD'],
-      requestBody: 'buffered',
-      fetch: (request) => {
-        if (!state.sessionExport) {
-          return new Response('session export is disabled in Local Tweaks settings', { status: 403 })
-        }
-        return respondExport(ctx, request)
-      },
-    })
-
     const disposeSfx = connection.fetch.register({
       path: SFX_ROUTE,
       methods: ['GET'],
@@ -353,98 +361,6 @@ export function apply(ctx, config = {}) {
       disposePerfPatches()
       disposeSfx()
       disposeSettings()
-      disposeExport()
     }
   }, 'dsh-local-tweaks: host routes')
-}
-
-function buildHeaders({ id, title, offset, filtered, locale }) {
-  const ascii = downloadName(id, offset, filtered)
-  const pretty = prettyDownloadName(title, offset, filtered, locale)
-  return {
-    'content-type': 'text/html; charset=utf-8',
-    'content-disposition': `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(pretty)}`,
-    'cache-control': 'no-store',
-  }
-}
-
-function turnsContainGenui(turns, locale) {
-  for (const turn of turns) {
-    for (const segment of turn.segments) {
-      if (segment.kind !== 'assistant') continue
-      if (splitMessage(segment.text.trim(), locale).some((part) => part.kind === 'spec')) return true
-    }
-  }
-  return false
-}
-
-async function respondExport(ctx, request) {
-  const url = new URL(request.url)
-  const sessionId = url.searchParams.get('sessionId')
-  if (sessionId === null || sessionId === '') {
-    return new Response('missing sessionId query parameter', { status: 400 })
-  }
-
-  const rawSeq = url.searchParams.get('seq')
-  let parsedSeq
-  if (rawSeq !== null && rawSeq.trim() !== '') {
-    parsedSeq = Number(rawSeq.trim())
-    if (!Number.isFinite(parsedSeq)) {
-      return new Response('invalid seq query parameter', { status: 400 })
-    }
-  }
-
-  const rawMessageId = url.searchParams.get('messageId')
-  const messageId = rawMessageId !== null && rawMessageId.trim() !== '' ? rawMessageId.trim() : undefined
-
-  const sessionQuery = safeGet(ctx, 'sessionQuery')
-  if (sessionQuery === undefined) {
-    return new Response('session export unavailable: missing session-query service', { status: 500 })
-  }
-
-  const theme = url.searchParams.get('theme') === 'light' ? 'light' : 'dark'
-  const locale = url.searchParams.get('locale') === 'en' ? 'en' : 'zh'
-
-  let snapshot
-  try {
-    snapshot = await sessionQuery.readSession(sessionId)
-  } catch (error) {
-    const code = error instanceof Error && 'code' in error ? error.code : undefined
-    return new Response(
-      code === 'SESSION_QUERY_SESSION_NOT_FOUND' ? 'session not found' : 'session export failed to read the stored log',
-      { status: code === 'SESSION_QUERY_SESSION_NOT_FOUND' ? 404 : 500 },
-    )
-  }
-
-  let targetSeq = parsedSeq
-  if (targetSeq === undefined && messageId !== undefined) {
-    targetSeq = seqOfMessage(snapshot.events, messageId)
-    if (targetSeq === undefined) {
-      return new Response('message not found', { status: 404 })
-    }
-  }
-
-  if (request.method === 'HEAD') {
-    const info = sessionInfo(snapshot.events, snapshot.session)
-    const picked = pickTurn(collectTurns(snapshot.events, locale), targetSeq)
-    if (turnsContainGenui(picked.turns, locale)) {
-      try {
-        genuiDir()
-      } catch (error) {
-        return new Response(`export failed: ${error instanceof Error ? error.message : String(error)}`, { status: 500 })
-      }
-    }
-    const headers = buildHeaders({ id: info.id, title: info.title, offset: picked.offset, filtered: picked.filtered, locale })
-    return new Response(null, { status: 200, headers })
-  }
-
-  let built
-  try {
-    built = buildDocument({ session: snapshot.session, events: snapshot.events, seq: targetSeq, theme, locale })
-  } catch (error) {
-    return new Response(`export failed: ${error instanceof Error ? error.message : String(error)}`, { status: 500 })
-  }
-
-  const headers = buildHeaders({ id: built.id, title: built.title, offset: built.offset, filtered: built.filtered, locale })
-  return new Response(built.html, { status: 200, headers })
 }

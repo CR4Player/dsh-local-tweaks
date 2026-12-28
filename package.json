@@ -25,7 +25,6 @@
     "index.js",
     "client.js",
     "assets",
-    "lib",
     "scripts",
     "cordis.patch.yml",
     "locale",
