@@ -27,11 +27,8 @@ DeepSeek Harness（DSH）本地增强合集插件，在 **设置 → 本地增�
      - `tool_error`：对话进行中单次工具调用失败
      - `error`：任务失败或手动终止（`aborted`）
    - 宿主路由 `GET /api/local-tweaks.sfx` 查找顺序：
-     1. `~/.dsh/dsh-tarkov/prefs.json` 中的 `sfx.sounds.<type>.dataUrl`
-     2. `~/.dsh/dsh-tarkov/sounds/<type>.m4a`
-     3. 插件内置 `assets/sfx/<type>.m4a`（`approval` / `error` / `tool_error`）
-     4. `node_modules/dsh-theme-tarkov/assets/sfx/<type>.m4a`
-     5. 无文件时前端 Web Audio 合成提示音兜底
+     1. 插件内置 `assets/sfx/<type>.m4a`（`approval` / `error` / `tool_error`）
+     2. 无文件时前端 Web Audio 合成提示音兜底
    - 设置面板提供音量滑块（`0–100%`）与四项试听按钮。
 
 ## 第三方插件性能补丁脚本

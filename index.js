@@ -20,15 +20,6 @@ const SETTINGS_ROUTE = '/api/local-tweaks.settings'
 const SFX_ROUTE = '/api/local-tweaks.sfx'
 const PERF_PATCHES_ROUTE = '/api/local-tweaks.perf-patches'
 const ALLOWED_SFX_TYPES = new Set(['done', 'approval', 'error', 'tool_error'])
-const ALLOWED_SFX_MIMES = new Set([
-  'audio/mp4',
-  'audio/x-m4a',
-  'audio/mpeg',
-  'audio/ogg',
-  'audio/wav',
-  'audio/webm',
-  'audio/aac',
-])
 const MAX_SFX_BYTES = 5 * 1024 * 1024
 const PLUGIN_ROOT = dirname(fileURLToPath(import.meta.url))
 const BUNDLED_SFX_DIR = join(PLUGIN_ROOT, 'assets', 'sfx')
@@ -113,22 +104,6 @@ function resolveSettingsPath(ctx, config) {
   return join(resolveProfileDir(ctx, config), 'plugin-data', 'dsh-local-tweaks', 'settings.json')
 }
 
-function resolveTarkovPrefsPath(ctx, config) {
-  if (config?.tarkovPrefsPath === null) return null
-  if (typeof config?.tarkovPrefsPath === 'string' && config.tarkovPrefsPath !== '') {
-    return config.tarkovPrefsPath
-  }
-  return join(resolveDshHome(ctx), 'dsh-tarkov', 'prefs.json')
-}
-
-function resolveTarkovSoundsDir(ctx, config) {
-  if (config?.tarkovSoundsDir === null) return null
-  if (typeof config?.tarkovSoundsDir === 'string' && config.tarkovSoundsDir !== '') {
-    return config.tarkovSoundsDir
-  }
-  return join(resolveDshHome(ctx), 'dsh-tarkov', 'sounds')
-}
-
 function resolveBundledSfxDir(config) {
   if (config?.bundledSfxDir === null) return null
   if (typeof config?.bundledSfxDir === 'string' && config.bundledSfxDir !== '') {
@@ -137,42 +112,8 @@ function resolveBundledSfxDir(config) {
   return BUNDLED_SFX_DIR
 }
 
-function resolveTarkovSfxDir(ctx, config) {
-  if (config?.tarkovSfxDir === null) return null
-  if (typeof config?.tarkovSfxDir === 'string' && config.tarkovSfxDir !== '') {
-    return config.tarkovSfxDir
-  }
-  return join(resolveDshHome(ctx), 'profiles', 'desktop', 'node_modules', 'dsh-theme-tarkov', 'assets', 'sfx')
-}
-
-function readTarkovPrefs(tarkovPrefsPath) {
-  if (!tarkovPrefsPath || !existsSync(tarkovPrefsPath)) return null
-  try {
-    const parsed = JSON.parse(readFileSync(tarkovPrefsPath, 'utf8'))
-    return parsed && typeof parsed === 'object' ? parsed : null
-  } catch {
-    return null
-  }
-}
-
-function loadTarkovSeed(tarkovPrefsPath) {
-  const prefs = readTarkovPrefs(tarkovPrefsPath)
-  if (!prefs) return {}
-  const seed = {}
-  if (prefs.banner && typeof prefs.banner === 'object') {
-    if (typeof prefs.banner.text1 === 'string') seed.tarkovBannerText1 = prefs.banner.text1
-    if (typeof prefs.banner.text2 === 'string') seed.tarkovBannerText2 = prefs.banner.text2
-    if (prefs.banner.opacity !== undefined) seed.tarkovBannerOpacity = prefs.banner.opacity
-  }
-  if (prefs.sfx && typeof prefs.sfx === 'object') {
-    if (prefs.sfx.volume !== undefined) seed.tarkovSfxVolume = prefs.sfx.volume
-  }
-  return seed
-}
-
-function loadInitialSettings(settingsPath, config, tarkovPrefsPath) {
-  const tarkovFallback = sanitizeSettings(loadTarkovSeed(tarkovPrefsPath), DEFAULT_SETTINGS)
-  const configFallback = sanitizeSettings(config, tarkovFallback)
+function loadInitialSettings(settingsPath, config) {
+  const configFallback = sanitizeSettings(config, DEFAULT_SETTINGS)
   if (!existsSync(settingsPath)) return configFallback
   try {
     const parsed = JSON.parse(readFileSync(settingsPath, 'utf8'))
@@ -192,53 +133,15 @@ function jsonResponse(data, status = 200) {
   })
 }
 
-async function readTarkovPrefsAsync(tarkovPrefsPath) {
-  if (!tarkovPrefsPath) return null
-  try {
-    const parsed = JSON.parse(await readFile(tarkovPrefsPath, 'utf8'))
-    return parsed && typeof parsed === 'object' ? parsed : null
-  } catch {
-    return null
-  }
-}
-
-async function respondSfx(request, tarkovPrefsPath, tarkovSoundsDir, bundledSfxDir, tarkovSfxDir) {
+async function respondSfx(request, bundledSfxDir) {
   const url = new URL(request.url)
   const type = url.searchParams.get('type')
   if (!type || !ALLOWED_SFX_TYPES.has(type)) {
     return new Response('invalid sfx type', { status: 400 })
   }
 
-  const prefs = await readTarkovPrefsAsync(tarkovPrefsPath)
-  const dataUrl = prefs?.sfx?.sounds?.[type]?.dataUrl
-  if (typeof dataUrl === 'string' && dataUrl !== '') {
-    const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl)
-    if (match) {
-      const mime = match[1].trim().toLowerCase()
-      if (ALLOWED_SFX_MIMES.has(mime)) {
-        try {
-          const b64 = match[2].replace(/\s+/g, '')
-          const buffer = Buffer.from(b64, 'base64')
-          if (buffer.length > 0 && buffer.length <= MAX_SFX_BYTES) {
-            return new Response(buffer, {
-              status: 200,
-              headers: {
-                'content-type': mime,
-                'x-content-type-options': 'nosniff',
-                'cache-control': 'no-store',
-              },
-            })
-          }
-        } catch {
-          // Fall through to file fallbacks.
-        }
-      }
-    }
-  }
-
-  for (const dir of [tarkovSoundsDir, bundledSfxDir, tarkovSfxDir]) {
-    if (!dir) continue
-    const assetPath = join(dir, `${type}.m4a`)
+  if (bundledSfxDir) {
+    const assetPath = join(bundledSfxDir, `${type}.m4a`)
     try {
       const buffer = await readFile(assetPath)
       if (buffer.length > 0 && buffer.length <= MAX_SFX_BYTES) {
@@ -252,7 +155,7 @@ async function respondSfx(request, tarkovPrefsPath, tarkovSoundsDir, bundledSfxD
         })
       }
     } catch {
-      // Fall through to next fallback / synthesized client chime.
+      // Fall through to 204 so the client uses its synthesized chime.
     }
   }
 
@@ -271,11 +174,8 @@ export function apply(ctx, config = {}) {
     typeof config?.perfPatchScriptPath === 'string' && config.perfPatchScriptPath !== ''
       ? config.perfPatchScriptPath
       : PERF_PATCH_SCRIPT_PATH
-  const tarkovPrefsPath = resolveTarkovPrefsPath(ctx, config)
-  const tarkovSoundsDir = resolveTarkovSoundsDir(ctx, config)
   const bundledSfxDir = resolveBundledSfxDir(config)
-  const tarkovSfxDir = resolveTarkovSfxDir(ctx, config)
-  let state = loadInitialSettings(settingsPath, config, tarkovPrefsPath)
+  let state = loadInitialSettings(settingsPath, config)
   let writeChain = Promise.resolve()
   let writeSeq = 0
 
@@ -333,7 +233,7 @@ export function apply(ctx, config = {}) {
       path: SFX_ROUTE,
       methods: ['GET'],
       requestBody: 'buffered',
-      fetch: (request) => respondSfx(request, tarkovPrefsPath, tarkovSoundsDir, bundledSfxDir, tarkovSfxDir),
+      fetch: (request) => respondSfx(request, bundledSfxDir),
     })
 
     const disposePerfPatches = connection.fetch.register({

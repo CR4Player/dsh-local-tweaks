@@ -67,7 +67,7 @@ test('host settings persistence, sanitization, and gated session export route', 
 
   try {
     const host1 = createMockHostContext()
-    applyHost(host1.ctx, { settingsPath, tarkovPrefsPath: null, tarkovSfxDir: null })
+    applyHost(host1.ctx, { settingsPath })
 
     const settingsRoute = host1.routes.get('/api/local-tweaks.settings')
     const sfxRoute = host1.routes.get('/api/local-tweaks.sfx')
@@ -102,7 +102,7 @@ test('host settings persistence, sanitization, and gated session export route', 
     host1.dispose()
 
     const host2 = createMockHostContext()
-    applyHost(host2.ctx, { settingsPath, tarkovPrefsPath: null, tarkovSfxDir: null })
+    applyHost(host2.ctx, { settingsPath })
     const reloadedRes = await host2.routes.get('/api/local-tweaks.settings').fetch(
       new Request('http://localhost/api/local-tweaks.settings'),
     )
@@ -113,67 +113,31 @@ test('host settings persistence, sanitization, and gated session export route', 
   }
 })
 
-test('host sfx route resolves custom dataUrl, fallback m4a, 204, and 400', async () => {
+test('host sfx route serves bundled m4a, returns 204 when missing, and rejects invalid type with 400', async () => {
   const tempDir = mkdtempSync(join(tmpdir(), 'dsh-local-tweaks-sfx-'))
   const settingsPath = join(tempDir, 'settings.json')
-  const prefsPath = join(tempDir, 'prefs.json')
-  const soundsDir = join(tempDir, 'sounds')
   const sfxDir = join(tempDir, 'sfx')
-  mkdirSync(soundsDir, { recursive: true })
   mkdirSync(sfxDir, { recursive: true })
 
-  const customBytes = Buffer.from('FAKE_CUSTOM_AUDIO')
-  const soundsBytes = Buffer.from('FAKE_TOOL_ERROR_AUDIO')
-  const fallbackBytes = Buffer.from('FAKE_M4A_AUDIO')
-  writeFileSync(prefsPath, JSON.stringify({
-    banner: { text1: 'Line1', text2: 'Line2', opacity: 0.72 },
-    sfx: {
-      volume: 65,
-      sounds: {
-        done: { name: 'done.m4a', dataUrl: `data:audio/mp4;base64,${customBytes.toString('base64')}` },
-      },
-    },
-  }), 'utf8')
-  writeFileSync(join(soundsDir, 'tool_error.m4a'), soundsBytes)
-  writeFileSync(join(sfxDir, 'approval.m4a'), fallbackBytes)
+  const approvalBytes = Buffer.from('FAKE_M4A_AUDIO')
+  writeFileSync(join(sfxDir, 'approval.m4a'), approvalBytes)
 
   try {
     const host = createMockHostContext()
-    applyHost(host.ctx, { settingsPath, tarkovPrefsPath: prefsPath, tarkovSoundsDir: soundsDir, bundledSfxDir: null, tarkovSfxDir: sfxDir })
-
-    const settingsRes = await host.routes.get('/api/local-tweaks.settings').fetch(
-      new Request('http://localhost/api/local-tweaks.settings'),
-    )
-    const seeded = await settingsRes.json()
-    assert.equal(seeded.tarkovBannerText1, 'Line1')
-    assert.equal(seeded.tarkovBannerText2, 'Line2')
-    assert.equal(seeded.tarkovBannerOpacity, 0.72)
-    assert.equal(seeded.tarkovSfxVolume, 65)
-
+    applyHost(host.ctx, { settingsPath, bundledSfxDir: sfxDir })
     const sfxRoute = host.routes.get('/api/local-tweaks.sfx')
 
     const badRes = await sfxRoute.fetch(new Request('http://localhost/api/local-tweaks.sfx?type=bad'))
     assert.equal(badRes.status, 400)
 
-    const doneRes = await sfxRoute.fetch(new Request('http://localhost/api/local-tweaks.sfx?type=done'))
-    assert.equal(doneRes.status, 200)
-    assert.equal(doneRes.headers.get('content-type'), 'audio/mp4')
-    assert.equal(doneRes.headers.get('x-content-type-options'), 'nosniff')
-    assert.deepEqual(Buffer.from(await doneRes.arrayBuffer()), customBytes)
-
     const approvalRes = await sfxRoute.fetch(new Request('http://localhost/api/local-tweaks.sfx?type=approval'))
     assert.equal(approvalRes.status, 200)
     assert.equal(approvalRes.headers.get('content-type'), 'audio/mp4')
-    assert.deepEqual(Buffer.from(await approvalRes.arrayBuffer()), fallbackBytes)
+    assert.equal(approvalRes.headers.get('x-content-type-options'), 'nosniff')
+    assert.deepEqual(Buffer.from(await approvalRes.arrayBuffer()), approvalBytes)
 
     const errRes = await sfxRoute.fetch(new Request('http://localhost/api/local-tweaks.sfx?type=error'))
     assert.equal(errRes.status, 204)
-
-    const toolErrRes = await sfxRoute.fetch(new Request('http://localhost/api/local-tweaks.sfx?type=tool_error'))
-    assert.equal(toolErrRes.status, 200)
-    assert.equal(toolErrRes.headers.get('content-type'), 'audio/mp4')
-    assert.equal(toolErrRes.headers.get('x-content-type-options'), 'nosniff')
-    assert.deepEqual(Buffer.from(await toolErrRes.arrayBuffer()), soundsBytes)
 
     host.dispose()
   } finally {
@@ -181,26 +145,15 @@ test('host sfx route resolves custom dataUrl, fallback m4a, 204, and 400', async
   }
 })
 
-test('host sfx route rejects non-audio dataUrl MIME and writeChain recovers after failed write', async () => {
+test('host writeChain recovers after failed write without advancing memory state', async () => {
   const tempDir = mkdtempSync(join(tmpdir(), 'dsh-local-tweaks-audit-'))
-  const prefsPath = join(tempDir, 'prefs.json')
   const settingsAsDir = join(tempDir, 'settings.json')
   mkdirSync(settingsAsDir)
-  writeFileSync(prefsPath, JSON.stringify({
-    sfx: {
-      sounds: {
-        done: { dataUrl: `data:text/html;base64,${Buffer.from('<script>alert(1)</script>').toString('base64')}` },
-      },
-    },
-  }), 'utf8')
   try {
     const host = createMockHostContext()
     applyHost(host.ctx, {
       settingsPath: settingsAsDir,
-      tarkovPrefsPath: prefsPath,
-      tarkovSoundsDir: null,
       bundledSfxDir: null,
-      tarkovSfxDir: null,
     })
     const sfxRes = await host.routes.get('/api/local-tweaks.sfx').fetch(
       new Request('http://localhost/api/local-tweaks.sfx?type=done'),
@@ -244,8 +197,6 @@ test('host perf-patches route reports missing, pending, and patched statuses rea
       settingsPath: join(tempDir, 'settings.json'),
       profileDir,
       perfPatchScriptPath: join(PLUGIN_DIR, 'scripts', 'patch-third-party-perf.mjs'),
-      tarkovPrefsPath: null,
-      tarkovSfxDir: null,
     })
 
     const perfRoute = host.routes.get('/api/local-tweaks.perf-patches')
@@ -285,16 +236,13 @@ test('host perf-patches route reports missing, pending, and patched statuses rea
   }
 })
 
-test('host sfx route returns 204 for tool_error when no custom file exists', async () => {
+test('host sfx route returns 204 for tool_error when bundledSfxDir is disabled', async () => {
   const tempDir = mkdtempSync(join(tmpdir(), 'dsh-local-tweaks-sfx-empty-'))
   try {
     const host = createMockHostContext()
     applyHost(host.ctx, {
       settingsPath: join(tempDir, 'settings.json'),
-      tarkovPrefsPath: null,
-      tarkovSoundsDir: null,
       bundledSfxDir: null,
-      tarkovSfxDir: null,
     })
     const res = await host.routes.get('/api/local-tweaks.sfx').fetch(
       new Request('http://localhost/api/local-tweaks.sfx?type=tool_error'),
@@ -306,31 +254,17 @@ test('host sfx route returns 204 for tool_error when no custom file exists', asy
   }
 })
 
-test('host sfx route serves bundled original tarkov approval/error/tool_error while keeping custom done', async () => {
+test('host sfx route serves bundled approval/error/tool_error and returns 204 for done', async () => {
   const tempDir = mkdtempSync(join(tmpdir(), 'dsh-local-tweaks-sfx-bundled-'))
-  const prefsPath = join(tempDir, 'prefs.json')
-  const customDone = Buffer.from('CUSTOM_USER_DONE')
-  writeFileSync(prefsPath, JSON.stringify({
-    sfx: {
-      sounds: {
-        done: { name: 'done.m4a', dataUrl: `data:audio/mp4;base64,${customDone.toString('base64')}` },
-      },
-    },
-  }), 'utf8')
-
   try {
     const host = createMockHostContext()
     applyHost(host.ctx, {
       settingsPath: join(tempDir, 'settings.json'),
-      tarkovPrefsPath: prefsPath,
-      tarkovSoundsDir: null,
-      tarkovSfxDir: null,
     })
     const sfxRoute = host.routes.get('/api/local-tweaks.sfx')
 
     const doneRes = await sfxRoute.fetch(new Request('http://localhost/api/local-tweaks.sfx?type=done'))
-    assert.equal(doneRes.status, 200)
-    assert.deepEqual(Buffer.from(await doneRes.arrayBuffer()), customDone)
+    assert.equal(doneRes.status, 204)
 
     for (const type of ['approval', 'error', 'tool_error']) {
       const res = await sfxRoute.fetch(new Request(`http://localhost/api/local-tweaks.sfx?type=${type}`))
